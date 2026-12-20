@@ -20,9 +20,11 @@
 
 【第 1 步 · 只读取证】
 1. Get-AppxPackage -Name OpenAI.Codex
-   记下 InstallLocation 和 Version。
-   ⚠️ 目录名里带版本号（形如 OpenAI.Codex_26.928.3736.0_x64__...），
+   记下 PackageFamilyName、InstallLocation 和 Version。
+   ⚠️ 目录名里带版本号（形如 OpenAI.Codex_26.1215.5372.0_x64__...），
    任何情况下都不要把完整路径写死到脚本里。
+   同时确认官方 MSIX 应用执行别名存在：
+   %LOCALAPPDATA%\Microsoft\WindowsApps\<PackageFamilyName>\chatgpt-desktop.exe
 2. 用 Get-NetTCPConnection -State Listen -LocalPort 7890 确认本地代理在监听。
    如果没在监听：停下来告诉我先启动 Clash / FlClash，不要继续往下做。
 3. 把我本机"环境变量"对话框或注册表 HKCU\Environment 里现有的
@@ -41,6 +43,9 @@
      所有中文提示只能放在 .ps1 里，且 .ps1 必须存成 UTF-8 with BOM。
    - .cmd 里不要裸写 powershell，用
      %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe 并保留裸名兜底。
+   - 必须通过 ProcessStartInfo（UseShellExecute = $false，走 Win32 CreateProcess）启动
+     MSIX 应用执行别名 chatgpt-desktop.exe（不要直接启动裸 app\ChatGPT.exe，否则会丢失
+     程序包标识导致新版 Skydive 报错；也不要改走 shell:AppsFolder，否则会丢掉代理环境变量）。
 
 【第 3 步 · 方案 B：用户级变量（只有我要用远程 / 后台进程时才做）】
 1. 运行 scripts/set-user-proxy.ps1，把 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY
@@ -54,7 +59,7 @@
 【第 4 步 · 验收，必须给我证据，不要只说"已完成"】
 1. 运行 %APPDATA%\Codex-launcher\start-codex-proxy.cmd --check
    把**完整原始输出**贴给我，里面必须有：
-   安装版本 / 主程序路径 / 代理端口是否在监听 / 4 个变量是否已注入。
+   安装版本 / 包族标识 / 启动入口 / 启动模式（MSIX 应用执行别名）/ 代理端口是否在监听 / 4 个变量是否已注入。
 2. 明确告诉我：Codex 必须先**完全退出**（含托盘图标）再重启，改动才生效。
 3. 如果我要用远程连接，再跑一次 set-user-proxy.ps1 -Status，把用户级变量的
    当前值贴给我。
@@ -84,9 +89,11 @@ Do not skip steps.
 
 [Step 1 - read-only reconnaissance]
 1. Run: Get-AppxPackage -Name OpenAI.Codex
-   Record InstallLocation and Version.
-   WARNING: the folder name contains the version (e.g. OpenAI.Codex_26.928.3736.0_x64__...).
+   Record PackageFamilyName, InstallLocation and Version.
+   WARNING: the folder name contains the version (e.g. OpenAI.Codex_26.1215.5372.0_x64__...).
    Never hard-code that full path into any script.
+   Also confirm the official MSIX App Execution Alias exists at:
+   %LOCALAPPDATA%\Microsoft\WindowsApps\<PackageFamilyName>\chatgpt-desktop.exe
 2. Run: Get-NetTCPConnection -State Listen -LocalPort 7890 to confirm the local proxy
    is listening. If it is not: STOP and tell me to start Clash / FlClash first.
 3. Report the current HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY values from
@@ -107,6 +114,10 @@ Do not skip steps.
      All localized text belongs in .ps1 files, saved as UTF-8 with BOM.
    - Do not invoke bare `powershell` from a .cmd. Use
      %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe with a bare-name fallback.
+   - Launch the official MSIX App Execution Alias (`chatgpt-desktop.exe`) via ProcessStartInfo
+     (`UseShellExecute = $false`, Win32 CreateProcess). Do NOT launch bare `app\ChatGPT.exe`
+     (drops Package Identity and breaks Skydive), and do NOT launch via `shell:AppsFolder`
+     (drops injected proxy environment variables).
 
 [Step 3 - Method B: user-level variables (only if I need remote / background processes)]
 1. Run scripts/set-user-proxy.ps1 to write HTTP_PROXY / HTTPS_PROXY / ALL_PROXY as
@@ -119,8 +130,9 @@ Do not skip steps.
 
 [Step 4 - acceptance: give me evidence, do not just say "done"]
 1. Run %APPDATA%\Codex-launcher\start-codex-proxy.cmd --check and paste the COMPLETE raw
-   output. It must include: installed version / main program path / whether the proxy port
-   is listening / whether all four variables were injected.
+   output. It must include: installed version / PackageFamilyName / launch target /
+   launch mode (MSIX App Execution Alias) / whether the proxy port is listening /
+   whether all four variables were injected.
 2. State explicitly that Codex must be FULLY EXITED (including the tray icon) and
    restarted before the change takes effect.
 3. If I use remote connections, also run set-user-proxy.ps1 -Status and paste the current

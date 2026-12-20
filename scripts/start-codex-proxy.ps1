@@ -1,8 +1,15 @@
 ﻿<#
-  Codex 桌面版 · 按应用代理启动器（核心逻辑）
+  Codex 桌面版 · 按应用代理启动器（核心逻辑，v1.0.2）
 
   由 start-codex-proxy.cmd 调用 —— 代理环境变量在 cmd 里设置好，
-  本脚本只负责「解析当前商店版本 -> 体检 -> 启动主程序」。
+  本脚本负责「解析 OpenAI.Codex 包信息 -> 优先定位 MSIX 应用执行别名 -> 体检 -> CreateProcess 启动」。
+
+  为什么改走 MSIX 应用执行别名（chatgpt-desktop.exe）：
+      新版 ChatGPT / Codex 桌面版新增的 Skydive 依赖 Windows MSIX「程序包标识」。
+      直接启动安装目录下的 app\ChatGPT.exe 会丢失包标识，导致点击 Skydive 报错；
+      而改走开始菜单 / shell:AppsFolder 又会丢失脚本注入的局部代理环境变量。
+      通过 Win32 CreateProcess（UseShellExecute = $false）启动官方应用执行别名，
+      可同时保留 MSIX 程序包标识与局部代理环境变量。
 
   单独运行（排查）：
       powershell -NoProfile -ExecutionPolicy Bypass -File .\start-codex-proxy.ps1 -Check
@@ -33,7 +40,7 @@ function Fail {
 }
 
 # ---------------------------------------------------------------------------
-# 1. 解析微软商店版 Codex 的当前安装路径（这一步让启动器与版本解耦）
+# 1. 解析微软商店版 Codex 包信息与启动入口（与版本号解耦，优先保留 MSIX 包标识）
 # ---------------------------------------------------------------------------
 $pkg = Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $pkg) {
@@ -41,19 +48,49 @@ if (-not $pkg) {
 }
 
 $installDir = $pkg.InstallLocation
-$exe = Join-Path $installDir 'app\ChatGPT.exe'
-if (-not (Test-Path -LiteralPath $exe)) {
-    # 兜底：商店包内部结构若在将来变动，退化为全目录搜索
-    $found = Get-ChildItem -LiteralPath $installDir -Filter 'ChatGPT.exe' -Recurse -ErrorAction SilentlyContinue |
-             Select-Object -First 1
-    if ($found) { $exe = $found.FullName }
+$pfn = $pkg.PackageFamilyName
+
+$launchTarget = $null
+$launchMode = $null
+
+# 优先级 1：包作用域应用执行别名（不受全局别名开关影响，且跨版本目录名固定）
+if ($pfn) {
+    $aliasPkg = Join-Path $env:LOCALAPPDATA ("Microsoft\WindowsApps\" + $pfn + "\chatgpt-desktop.exe")
+    if (Test-Path -LiteralPath $aliasPkg) {
+        $launchTarget = $aliasPkg
+        $launchMode = 'alias-pkg'
+    }
 }
-if (-not (Test-Path -LiteralPath $exe)) {
-    Fail "已定位到 Codex 安装目录，但里面找不到 ChatGPT.exe：`n$installDir`n`n可能是商店包内部结构变了，请到仓库提 Issue 并附上这个路径。"
+
+# 优先级 2：全局应用执行别名
+if (-not $launchTarget) {
+    $aliasGlobal = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\chatgpt-desktop.exe'
+    if (Test-Path -LiteralPath $aliasGlobal) {
+        $launchTarget = $aliasGlobal
+        $launchMode = 'alias-global'
+    }
+}
+
+# 优先级 3：回退安装目录裸 exe（可能缺少 MSIX 包标识，Skydive 会报错）
+if (-not $launchTarget) {
+    $bareExe = Join-Path $installDir 'app\ChatGPT.exe'
+    if (-not (Test-Path -LiteralPath $bareExe)) {
+        $found = Get-ChildItem -LiteralPath $installDir -Filter 'ChatGPT.exe' -Recurse -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+        if ($found) { $bareExe = $found.FullName }
+    }
+    if (Test-Path -LiteralPath $bareExe) {
+        $launchTarget = $bareExe
+        $launchMode = 'bare-exe'
+    }
+}
+
+if (-not $launchTarget) {
+    Fail "已定位到 Codex 安装目录，但既找不到应用执行别名也找不到 ChatGPT.exe：`n$installDir`n`n可能是商店包内部结构变了，请到仓库提 Issue 并附上这个路径。"
 }
 
 # ---------------------------------------------------------------------------
-# 2. 体检：代理变量在不在、代理端口通不通
+# 2. 体检：启动入口、代理变量与代理端口
 # ---------------------------------------------------------------------------
 $proxy = $env:CODEX_PROXY
 if (-not $proxy) { $proxy = 'http://127.0.0.1:7890' }
@@ -75,8 +112,14 @@ try {
 Write-Host ''
 Write-Host '=== Codex 代理启动器 · 体检 ===' -ForegroundColor Cyan
 Write-Host ("安装版本 : {0}" -f $pkg.Version)
+Write-Host ("包族标识 : {0}" -f $pfn)
 Write-Host ("安装目录 : {0}" -f $installDir)
-Write-Host ("主程序   : {0}" -f $exe)
+Write-Host ("启动入口 : {0}" -f $launchTarget)
+if ($launchMode -like 'alias-*') {
+    Write-Host ("启动模式 : MSIX 应用执行别名（保留程序包标识，Skydive 可用）") -ForegroundColor Green
+} else {
+    Write-Host ("启动模式 : 裸 exe 回退（未找到应用执行别名，缺少程序包标识，Skydive 可能报错）") -ForegroundColor Yellow
+}
 Write-Host ("代理地址 : {0}" -f $proxy)
 if ($listener) {
     Write-Host ("代理端口 : {0} 正在监听（PID {1}）" -f $port, $listener.OwningProcess) -ForegroundColor Green
@@ -104,8 +147,16 @@ if ($Check) {
 }
 
 # ---------------------------------------------------------------------------
-# 3. 启动 Codex —— 它继承上面已在进程里设好的代理变量
+# 3. 通过 Win32 CreateProcess 启动 —— 保留 MSIX 包标识并继承本次注入的代理变量
 # ---------------------------------------------------------------------------
-Start-Process -FilePath $exe
-Write-Host '已启动 Codex（继承本次注入的代理设置）。' -ForegroundColor Green
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $launchTarget
+$psi.UseShellExecute = $false
+[System.Diagnostics.Process]::Start($psi) | Out-Null
+
+if ($launchMode -like 'alias-*') {
+    Write-Host '已启动 Codex（MSIX 程序包标识 + 代理环境变量均已保留）。' -ForegroundColor Green
+} else {
+    Write-Host '已启动 Codex（裸 exe 回退模式，继承本次注入的代理设置）。' -ForegroundColor Yellow
+}
 exit 0

@@ -27,6 +27,10 @@ No TUN mode. Proxy for Codex only — browsers and everything else stay direct<b
 
 ---
 
+> 🆕 **v1.0.2 Update (Skydive Error Fixed)**: The **Skydive** component bundled in newer ChatGPT / Codex Desktop builds requires Windows MSIX **Package Identity**. Older launcher scripts executed the bare `app\ChatGPT.exe` directly, dropping package identity (`GetPackageFamilyName` returns `15700 / APPMODEL_ERROR_NO_PACKAGE`) and causing Skydive to fail on click; conversely, launching via the Start Menu / `shell:AppsFolder` drops the launcher's injected proxy environment variables.<br>
+> **Fix in v1.0.2**: `scripts/start-codex-proxy.ps1` now invokes the package's official MSIX App Execution Alias (`%LOCALAPPDATA%\Microsoft\WindowsApps\<PackageFamilyName>\chatgpt-desktop.exe`) via Win32 `CreateProcess` (`UseShellExecute = $false`). Verified on Windows to preserve **both** MSIX Package Identity (`OpenAI.Codex_2p2nqsd0c76g0`) and inherited `127.0.0.1:7890` proxy environment variables.<br>
+> **Upgrading**: Re-run `.\scripts\install-shortcut.ps1` to overwrite the installed scripts, **fully exit** Codex from the system tray, then launch again from the desktop shortcut.
+
 **Before every single instruction, Codex relentlessly reconnects five times before it even starts thinking** (see the screenshot below), and connecting to your PC from a phone fails too. The cause is not a slow network: **some Codex child processes never pick up the system proxy at all.** This project offers two zero-side-effect fixes — a launcher script used only for Codex, or a set of user-level proxy environment variables. **Neither requires your proxy client's TUN mode**, so WeChat, browsers and everything else stay on a direct connection.
 
 > ⚠️ You must supply your own local HTTP proxy (Clash / FlClash / Mihomo, default port 7890) — this project does not include one.
@@ -41,19 +45,25 @@ Fix the "Codex keeps reconnecting / phone-to-PC remote connection fails" problem
 Root cause is confirmed: some Codex child processes never inherit the system proxy.
 The fix is to set the proxy environment variables before Codex starts.
 
-1) Read-only first: get InstallLocation and Version from
+1) Read-only first: get PackageFamilyName, InstallLocation and Version from
    Get-AppxPackage -Name OpenAI.Codex (the folder name carries the version — never hard-code it);
+   confirm the package-scoped App Execution Alias
+   %LOCALAPPDATA%\Microsoft\WindowsApps\<PackageFamilyName>\chatgpt-desktop.exe exists;
    confirm the proxy is listening with Get-NetTCPConnection -State Listen -LocalPort 7890.
    If it is not listening, stop and tell me to start my proxy client first.
 2) Method A (required): copy the four files from scripts/ into %APPDATA%\Codex-launcher\, then run
    powershell -NoProfile -ExecutionPolicy Bypass -File .\install-shortcut.ps1
    Hard constraint: .cmd and .vbs files must contain no non-ASCII characters
    (cmd.exe parses them with the OEM code page and will merge lines).
+   Launch the official MSIX App Execution Alias via ProcessStartInfo (UseShellExecute = $false) —
+   do NOT launch bare app\ChatGPT.exe (drops Package Identity and breaks Skydive) and do NOT use
+   shell:AppsFolder (drops proxy environment variables).
 3) Method B (only if I need remote connections): run scripts/set-user-proxy.ps1 to write
    user-level HTTP_PROXY / HTTPS_PROXY / ALL_PROXY and NO_PROXY. Use 'User', never 'Machine',
    and do not use setx.
-4) Acceptance: run start-codex-proxy.cmd --check and paste the complete output; and state
-   explicitly that Codex must be fully exited and restarted for the change to take effect.
+4) Acceptance: run start-codex-proxy.cmd --check and paste the complete output (confirming
+   PackageFamilyName and MSIX App Execution Alias mode); and state explicitly that Codex must
+   be fully exited and restarted for the change to take effect.
 
 Prohibited: enabling TUN mode; modifying any Codex installation file; changing machine-level
 environment variables. If any step fails, stop and report the raw error.
@@ -65,6 +75,7 @@ The full version (with per-step acceptance criteria) lives in [`AGENT_PROMPTS.md
 
 | Symptom | Fixed? | Method |
 | --- | --- | --- |
+| **Skydive fails to launch in newer Codex / ChatGPT (missing Package Identity)** | ✅ (fixed in v1.0.2) | **A (App Execution Alias)** |
 | Codex reconnects five times before answering every prompt | ✅ | A |
 | Codex spins forever, reports request timed out | ✅ | A |
 | **Connecting to the PC from a phone fails; Codex remote fails** | ✅ | **B** |
@@ -97,7 +108,7 @@ start "" "C:\Program Files\WindowsApps\OpenAI.Codex_26.908.4834.0_x64__2p2nqsd0c
 <div align="center">
 <img src="./docs/method-a-launcher-cmd.png" width="737" alt="The launcher script">
 <br>
-<sub>Figure 2: that is the whole thing — short enough to retype. ⚠️ But look at the last line: <code>26.908.4834.0</code> is <strong>hard-coded</strong>, and a Store update renames the folder (it has since become <code>26.928.3736.0</code>), so double-clicking it is guaranteed to fail with "file not found". This project resolves the package at run time with <code>Get-AppxPackage</code>, so Store updates never require edits again.</sub>
+<sub>Figure 2: that is the whole thing — short enough to retype. ⚠️ But look at the last line: <code>26.908.4834.0</code> is <strong>hard-coded</strong>, and a Store update renames the folder (it has since become <code>26.1215.5372.0</code>), so double-clicking it fails with "file not found"; moreover, launching bare <code>app\ChatGPT.exe</code> strips MSIX Package Identity and breaks <strong>Skydive</strong>. Since v1.0.2, this project resolves the package at run time with <code>Get-AppxPackage</code> and launches the official App Execution Alias <code>%LOCALAPPDATA%\Microsoft\WindowsApps\&lt;PackageFamilyName&gt;\chatgpt-desktop.exe</code> via <code>CreateProcess</code> (<code>UseShellExecute = $false</code>), keeping both Package Identity and proxy inheritance.</sub>
 </div>
 
 One-command install (handles version resolution, hides the console, creates an official-icon shortcut):
@@ -153,6 +164,18 @@ TUN mode forces **all traffic** through the proxy tunnel, dragging WeChat, domes
 
 Because system-level and user-level variables are inherited by **every** new process — you set out to fix Codex and drag every other application into the proxy along the way. Method A uses `setlocal` to confine the variables to that one cmd process and its children; **they vanish the moment cmd exits**, which is the smallest possible blast radius. Method B exists solely to cover the one case Method A cannot reach — background processes that are not launched by the script — and it carries the corresponding cost, which is why it is optional and reversible.
 
+### Why v1.0.2 switches to the App Execution Alias (fixing Skydive)
+
+The **Skydive** component in newer ChatGPT / Codex Desktop builds relies on Windows App SDK / MSIX **Package Identity**. Kernel-level checks on Windows (reading the PEB and `GetPackageFamilyName` directly) show:
+
+| Launch method | Package Identity (`GetPackageFamilyName`) | Per-app proxy env inheritance | Result |
+| --- | --- | --- | --- |
+| Direct bare `app\ChatGPT.exe` | ❌ None (`rc=15700`) | ✅ Inherits `127.0.0.1:7890` | Skydive fails on click |
+| Start Menu / `shell:AppsFolder` | ✅ `OpenAI.Codex_2p2nqsd0c76g0` | ❌ Dropped | Bypasses per-app proxy |
+| **`CreateProcess` + official App Execution Alias** | ✅ **`OpenAI.Codex_2p2nqsd0c76g0`** | ✅ **Inherits `127.0.0.1:7890`** | **Both preserved; Skydive works** |
+
+Since v1.0.2, `scripts/start-codex-proxy.ps1` resolves the target in priority order (package-scoped alias → global alias → bare `app\ChatGPT.exe` fallback) and launches it via `System.Diagnostics.ProcessStartInfo` (`UseShellExecute = $false`, Win32 `CreateProcess`).
+
 ### Measured record: why the version must be resolved at run time
 
 | Item | Value |
@@ -163,10 +186,10 @@ Because system-level and user-level variables are inherited by **every** new pro
 
 ## 📥 Download and install
 
-Grab `codex-connect-fix-v1.0.1.zip` from [**Releases**](../../releases/latest), unzip it, then run:
+Grab `codex-connect-fix-v1.0.2.zip` from [**Releases**](../../releases/latest), unzip it, then run:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install-shortcut.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-shortcut.ps1
 ```
 
 **Dependencies: none** — built entirely on the Windows-bundled PowerShell 5.1 and Windows Script Host.
@@ -198,6 +221,12 @@ docs/method-b-user-env.png         Figure 3, Method B user-level variables
 ## ❓ FAQ
 
 <details>
+<summary><b>Skydive fails to launch in newer Codex / ChatGPT (missing Package Identity)</b></summary>
+
+Upgrade to **v1.0.2**: re-run `.\scripts\install-shortcut.ps1` to overwrite the installed scripts, **fully exit** the old Codex instance from the system tray, then relaunch via the desktop shortcut. Run `start-codex-proxy.cmd --check` and confirm the launch mode reports the MSIX App Execution Alias.
+</details>
+
+<details>
 <summary><b>It still reconnects after I followed the steps</b></summary>
 
 Check three things in order: (1) was Codex **fully exited** before you restarted it (including the tray icon)? (2) is the proxy port genuinely listening — run `start-codex-proxy.cmd --check` and read the `Proxy port` line; (3) did you only apply Method A while your scenario (remote / background processes) requires Method B?
@@ -218,7 +247,7 @@ That is expected — user-level variables are inherited by every new process. Ei
 <details>
 <summary><b>Does this project touch my Codex installation or my system?</b></summary>
 
-No. Method A only sets variables inside its own process and then launches Codex with `Start-Process`; Method B writes one location, `HKCU\Environment`, and is reversible in one command. **No Codex file is modified, no machine-level variable is changed, and the system proxy setting is left alone.**
+No. Method A only sets variables inside its own process and then launches the official MSIX App Execution Alias via `ProcessStartInfo` (`UseShellExecute = $false` / Win32 `CreateProcess`); Method B writes one location, `HKCU\Environment`, and is reversible in one command. **No Codex file is modified, no machine-level variable is changed, and the system proxy setting is left alone.**
 </details>
 
 ## 📄 Legal and disclaimer

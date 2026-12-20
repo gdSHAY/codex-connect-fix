@@ -1,13 +1,16 @@
 @echo off
 rem ===========================================================================
-rem  Codex Desktop - per-app proxy launcher
+rem  Codex Desktop - per-app proxy launcher (v1.0.2)
 rem
 rem  What it does: injects local proxy environment variables into the Codex
 rem  process tree started from here ONLY. No system-wide or user-wide env
 rem  variable is modified.
 rem
-rem  Version independent: the Microsoft Store package path is resolved at run
-rem  time via Get-AppxPackage, so Store updates never break this file.
+rem  MSIX identity & version independence: start-codex-proxy.ps1 resolves the
+rem  OpenAI.Codex package at run time and launches its official MSIX App
+rem  Execution Alias (chatgpt-desktop.exe) via CreateProcess
+rem  (UseShellExecute=false), so Codex keeps Package Identity (fixing Skydive
+rem  errors) while inheriting the proxy environment variables.
 rem
 rem  Usage:
 rem    Double click (or desktop shortcut)   start Codex silently

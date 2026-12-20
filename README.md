@@ -27,6 +27,10 @@
 
 ---
 
+> 🆕 **v1.0.2 更新（已修复 Skydive 报错）**：新版 ChatGPT / Codex 桌面版新增的 **Skydive** 依赖 Windows MSIX「程序包标识（Package Identity）」。旧版脚本直接运行安装目录里的 `app\ChatGPT.exe`，进程会丢失程序包标识（`GetPackageFamilyName` 返回 `15700 / APPMODEL_ERROR_NO_PACKAGE`），导致一点 Skydive 就报错；而改走开始菜单 / `shell:AppsFolder` 又会丢掉脚本注入的局部代理环境变量。<br>
+> **本次修法**：`scripts/start-codex-proxy.ps1` 改为通过 Win32 `CreateProcess`（`UseShellExecute = $false`）启动商店包官方注册的应用执行别名（`%LOCALAPPDATA%\Microsoft\WindowsApps\<PackageFamilyName>\chatgpt-desktop.exe`），经本机实测可**同时**保留完整程序包标识（`OpenAI.Codex_2p2nqsd0c76g0`）并继承 `127.0.0.1:7890` 代理环境变量。<br>
+> **老用户升级**：重新运行一次 `.\scripts\install-shortcut.ps1` 覆盖脚本，从系统托盘**彻底退出**旧 Codex 实例后，再双击桌面快捷方式即可。
+
 **Codex 每发一条指令，都要雷打不动地重连 5 次才开始思考**（见下图），手机远程连电脑也失败。根因不是网速差，而是 **Codex 的部分子进程压根没用上系统代理**。本项目给两种零副作用的修法：一个只给 Codex 用的启动脚本，或一组用户级代理环境变量。**两种都不用开代理软件的 TUN 模式**，微信、浏览器等其它软件照常直连。
 
 > ⚠️ 需要你**自备**本地 HTTP 代理（Clash / FlClash / Mihomo，默认 7890）—— 本项目不含代理。
@@ -40,17 +44,20 @@
 帮我修 Windows 上「Codex 反复重连 / 手机远程连接失败」的问题。
 根因已确认：Codex 的部分子进程没继承系统代理。修法是启动 Codex 前先设好代理环境变量。
 
-1) 先只读：Get-AppxPackage -Name OpenAI.Codex 拿到 InstallLocation 与 Version
-   （目录名带版本号，绝不写死）；用 Get-NetTCPConnection -State Listen -LocalPort 7890
-   确认代理在监听 —— 没监听就停下来告诉我先开代理软件。
+1) 先只读：Get-AppxPackage -Name OpenAI.Codex 拿到 PackageFamilyName、InstallLocation 与 Version
+   （目录名带版本号，绝不写死）；确认包作用域应用执行别名
+   %LOCALAPPDATA%\Microsoft\WindowsApps\<PackageFamilyName>\chatgpt-desktop.exe 存在；
+   用 Get-NetTCPConnection -State Listen -LocalPort 7890 确认代理在监听 —— 没监听就停下来告诉我先开代理软件。
 2) 方案 A（必做）：把 scripts/ 下 4 个文件放到 %APPDATA%\Codex-launcher\，然后运行
    powershell -NoProfile -ExecutionPolicy Bypass -File .\install-shortcut.ps1
-   硬约束：.cmd / .vbs 里不能有任何非 ASCII 字符（cmd 按 OEM 代码页解析会串行）。
+   硬约束：.cmd / .vbs 里不能有任何非 ASCII 字符（cmd 按 OEM 代码页解析会串行）；
+   必须通过 ProcessStartInfo（UseShellExecute = $false）启动官方 MSIX 应用执行别名，
+   不要直接启动裸 app\ChatGPT.exe（丢包标识导致 Skydive 报错），也不要走 shell:AppsFolder（丢代理环境变量）。
 3) 方案 B（只在我要用远程连接时做）：运行 scripts/set-user-proxy.ps1，
    写入用户级 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 与 NO_PROXY。用 'User' 不用 'Machine'，
    不要用 setx。
-4) 验收：跑 start-codex-proxy.cmd --check，把完整输出贴给我；并明确告知
-   Codex 必须完全退出后重启才生效。
+4) 验收：跑 start-codex-proxy.cmd --check，把完整输出贴给我（确认包族标识与启动模式为 MSIX 应用执行别名）；
+   并明确告知 Codex 必须完全退出后重启才生效。
 
 禁止：开 TUN 模式；改 Codex 安装文件；改系统级(Machine)环境变量。任何一步失败就停下报错。
 ```
@@ -61,6 +68,7 @@
 
 | 你遇到的症状 | 能解决 | 用哪个方案 |
 | --- | --- | --- |
+| **新版 Codex / ChatGPT 点击 Skydive 报错（缺少程序包标识）** | ✅（v1.0.2 已修） | **A（应用执行别名）** |
 | Codex 每发一条指令都要重连 5 次才响应 | ✅ | A |
 | Codex 一直转圈、提示 request timed out | ✅ | A |
 | **手机远程连接电脑、Codex 远程（remote）失败** | ✅ | **B** |
@@ -93,7 +101,7 @@ start "" "C:\Program Files\WindowsApps\OpenAI.Codex_26.908.4834.0_x64__2p2nqsd0c
 <div align="center">
 <img src="./docs/method-a-launcher-cmd.png" width="737" alt="专用启动脚本截图">
 <br>
-<sub>图 2：这就是全部内容，短到可以手抄。⚠️ 但注意最后一行 —— 路径里的 <code>26.908.4834.0</code> 是<strong>写死</strong>的，商店一更新目录名就变（实测已变成 <code>26.928.3736.0</code>），双击必然报「找不到文件」。本项目改为运行时用 <code>Get-AppxPackage</code> 解析，商店更新后再也不用改。</sub>
+<sub>图 2：这就是全部内容，短到可以手抄。⚠️ 但注意最后一行 —— 路径里的 <code>26.908.4834.0</code> 是<strong>写死</strong>的，商店一更新目录名就变（实测已变成 <code>26.1215.5372.0</code>），双击必然报「找不到文件」；而且直接启动裸 <code>app\ChatGPT.exe</code> 还会丢掉 MSIX 程序包标识，导致新版 <strong>Skydive</strong> 报错。v1.0.2 起改为运行时用 <code>Get-AppxPackage</code> 解析，并通过 <code>CreateProcess</code>（<code>UseShellExecute = $false</code>）启动官方应用执行别名 <code>%LOCALAPPDATA%\Microsoft\WindowsApps\&lt;PackageFamilyName&gt;\chatgpt-desktop.exe</code>，既跨版本免改又保留程序包标识与代理继承。</sub>
 </div>
 
 一键安装（自动处理版本解析、隐藏黑窗、桌面官方图标）：
@@ -149,6 +157,18 @@ TUN 模式把**全部流量**强制接管进代理隧道，于是微信、国内
 
 因为系统级 / 用户级变量会被**所有**新进程继承 —— 你只想修 Codex，却顺带把其它软件也拽进了代理。方案 A 用 `setlocal` 把变量限制在本次 cmd 及其子进程内，**cmd 退出即消失**，是影响面最小的做法。方案 B 之所以存在，仅仅是为了覆盖「不从启动器拉起的后台进程」这一种情况，代价也随之而来 —— 所以它可选、可撤销。
 
+### 为什么 v1.0.2 要改走「应用执行别名」（解决 Skydive 报错）
+
+新版 ChatGPT / Codex 桌面版自带的 **Skydive** 依赖 Windows App SDK / MSIX「程序包标识（Package Identity）」。本机实测（直接读取进程 PEB 与 `GetPackageFamilyName`）：
+
+| 启动方式 | 程序包标识（`GetPackageFamilyName`） | 局部代理环境变量继承 | 结果 |
+| --- | --- | --- | --- |
+| 直接启动裸 `app\ChatGPT.exe` | ❌ 无（`rc=15700`） | ✅ 继承 `127.0.0.1:7890` | 点击 Skydive 报错 |
+| 开始菜单 / `shell:AppsFolder` | ✅ `OpenAI.Codex_2p2nqsd0c76g0` | ❌ 丢失 | 不走局部代理 |
+| **`CreateProcess` 启动官方应用执行别名** | ✅ **`OpenAI.Codex_2p2nqsd0c76g0`** | ✅ **继承 `127.0.0.1:7890`** | **两者兼得，Skydive 正常** |
+
+因此 v1.0.2 在 `scripts/start-codex-proxy.ps1` 中按「包作用域别名 → 全局别名 → 裸 `app\ChatGPT.exe` 回退」顺序解析入口，并用 `System.Diagnostics.ProcessStartInfo`（`UseShellExecute = $false`）走 Win32 `CreateProcess` 启动。
+
 ### 实测记录：为什么必须运行时解析版本
 
 | 项目 | 值 |
@@ -159,10 +179,10 @@ TUN 模式把**全部流量**强制接管进代理隧道，于是微信、国内
 
 ## 📥 下载与安装
 
-到 [**Releases**](../../releases/latest) 下载 `codex-connect-fix-v1.0.1.zip`，解压后执行：
+到 [**Releases**](../../releases/latest) 下载 `codex-connect-fix-v1.0.2.zip`，解压后执行：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install-shortcut.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-shortcut.ps1
 ```
 
 **依赖：无** —— 只用 Windows 自带的 PowerShell 5.1 与 Windows Script Host。
@@ -194,6 +214,12 @@ docs/method-b-user-env.png         图 3 方案 B 用户级变量
 ## ❓ 常见问题
 
 <details>
+<summary><b>新版 Codex / ChatGPT 点 Skydive 报错（缺少程序包标识）怎么办？</b></summary>
+
+升级到 **v1.0.2**：重新运行 `.\scripts\install-shortcut.ps1` 覆盖脚本，从系统托盘**彻底退出**旧 Codex 实例，再双击桌面「启动 Codex 代理」重启即可。跑 `start-codex-proxy.cmd --check` 确认 `启动模式` 显示「MSIX 应用执行别名（保留程序包标识，Skydive 可用）」。
+</details>
+
+<details>
 <summary><b>照着做了还是重连，怎么办？</b></summary>
 
 按顺序排三件事：① Codex 是不是**完全退出**后才重启的（含托盘图标）；② 代理端口是否真的在监听 —— 跑 `start-codex-proxy.cmd --check` 看 `代理端口` 那一行；③ 是否只做了方案 A，而你的场景（远程 / 后台进程）需要方案 B。
@@ -214,7 +240,7 @@ docs/method-b-user-env.png         图 3 方案 B 用户级变量
 <details>
 <summary><b>这个项目会动我的 Codex 或系统吗？</b></summary>
 
-不会。方案 A 只在自己进程内设变量，然后用 `Start-Process` 拉起 Codex；方案 B 只写 `HKCU\Environment` 一个位置且可一键撤销。**不修改 Codex 任何文件、不改系统级变量、不改系统代理设置。**
+不会。方案 A 只在自己进程内设变量，然后用 `ProcessStartInfo`（`UseShellExecute = $false` / Win32 `CreateProcess`）启动官方 MSIX 应用执行别名；方案 B 只写 `HKCU\Environment` 一个位置且可一键撤销。**不修改 Codex 任何文件、不改系统级变量、不改系统代理设置。**
 </details>
 
 ## 📄 合规与免责
